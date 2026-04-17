@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VINDecode - App Store 截图模板</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1a1a2e;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
+    color: #fff;
+    padding: 40px 20px;
+  }
+  h1 {
+    text-align: center;
+    font-size: 28px;
+    margin-bottom: 8px;
+    background: linear-gradient(135deg, #385CFC, #26D4FF);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .subtitle {
+    text-align: center;
+    color: #888;
+    margin-bottom: 40px;
+    font-size: 14px;
+  }
+  .instructions {
+    max-width: 900px;
+    margin: 0 auto 40px;
+    background: rgba(255,255,255,0.05);
+    border-radius: 16px;
+    padding: 24px;
+    border: 1px solid rgba(255,255,255,0.1);
+  }
+  .instructions h2 {
+    font-size: 18px;
+    margin-bottom: 16px;
+    color: #26D4FF;
+  }
+  .instructions ol {
+    padding-left: 24px;
+    line-height: 2;
+    color: #ccc;
+  }
+  .screenshots-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 24px;
+    justify-content: center;
+    max-width: 1200px;
+    margin: 0 auto;
+  }
+  .phone-mockup {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .phone-frame {
+    width: 280px;
+    height: 608px;
+    background: #000;
+    border-radius: 40px;
+    padding: 12px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+    position: relative;
+  }
+  .phone-frame::before {
+    content: '';
+    display: block;
+    width: 120px;
+    height: 28px;
+    background: #000;
+    border-radius: 20px;
+    margin: 0 auto 8px;
+  }
+  .phone-screen {
+    width: 100%;
+    height: 100%;
+    border-radius: 28px;
+    overflow: hidden;
+    background: linear-gradient(180deg, #0E0E1C 0%, #1a1a3a 100%);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  .phone-label {
+    font-size: 12px;
+    color: #666;
+    text-align: center;
+  }
+  .phone-label strong {
+    color: #fff;
+    display: block;
+    font-size: 13px;
+    margin-top: 4px;
+  }
+
+  /* Screenshot placeholder content */
+  .screenshot-placeholder {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    padding: 20px;
+    text-align: center;
+  }
+  .screenshot-placeholder .icon-circle {
+    width: 64px;
+    height: 64px;
+    background: linear-gradient(135deg, #385CFC, #26D4FF);
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 28px;
+    margin-bottom: 8px;
+  }
+  .screenshot-placeholder .title {
+    font-size: 18px;
+    font-weight: 600;
+    color: #fff;
+  }
+  .screenshot-placeholder .subtitle {
+    font-size: 12px;
+    color: #888;
+    margin-bottom: 0;
+  }
+  .screenshot-placeholder .btn {
+    background: linear-gradient(135deg, #385CFC, #26D4FF);
+    color: #fff;
+    border: none;
+    border-radius: 12px;
+    padding: 10px 24px;
+    font-size: 14px;
+    font-weight: 600;
+    margin-top: 8px;
+  }
+  .screenshot-placeholder .cards {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    padding: 0 8px;
+  }
+  .screenshot-placeholder .card {
+    background: rgba(255,255,255,0.08);
+    border-radius: 12px;
+    padding: 12px 14px;
+    text-align: left;
+  }
+  .screenshot-placeholder .card .label {
+    font-size: 10px;
+    color: #888;
+    margin-bottom: 2px;
+  }
+  .screenshot-placeholder .card .value {
+    font-size: 13px;
+    color: #fff;
+    font-weight: 500;
+  }
+  .screenshot-placeholder .vip-tag {
+    background: linear-gradient(135deg, #385CFC, #26D4FF);
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 10px;
+    color: #fff;
+    font-weight: 600;
+  }
+
+  /* Replace area — user should replace these with real screenshots */
+  .replace-instruction {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 8px;
+    color: #666;
+    font-size: 11px;
+    text-align: center;
+    padding: 20px;
+    pointer-events: none;
+  }
+  .replace-instruction .icon { font-size: 24px; opacity: 0.3; }
+  .replace-instruction strong { color: #888; font-size: 12px; }
+
+  /* Navigation dots */
+  .nav-dots {
+    position: absolute;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 6px;
+  }
+  .nav-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #385CFC;
+  }
+  .nav-dot:nth-child(2) { opacity: 0.4; }
+  .nav-dot:nth-child(3) { opacity: 0.4; }
+
+  .size-legend {
+    max-width: 900px;
+    margin: 40px auto 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 16px;
+  }
+  .size-card {
+    background: rgba(255,255,255,0.05);
+    border-radius: 12px;
+    padding: 16px;
+    border: 1px solid rgba(255,255,255,0.1);
+  }
+  .size-card h3 {
+    font-size: 14px;
+    color: #26D4FF;
+    margin-bottom: 8px;
+  }
+  .size-card p {
+    font-size: 12px;
+    color: #888;
+    line-height: 1.6;
+  }
+  .size-card code {
+    background: rgba(255,255,255,0.1);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    color: #fff;
+  }
+</style>
+</head>
+<body>
+
+<h1>VINDecode — App Store 截图模板</h1>
+<p class="subtitle">在下方替换真实截图，或导出为各尺寸要求的图片文件</p>
+
+<div class="instructions">
+  <h2>使用说明</h2>
+  <ol>
+    <li>在真机或 Simulator 上运行 VINDecode，截取以下 5 张图</li>
+    <li>用 Photoshop / Figma / 在线工具（如 <strong>AppLaunchpad</strong>）将截图放入对应尺寸的模板</li>
+    <li>或直接在下方用浏览器打开后截图（右键 → 将图像存储为...）</li>
+    <li>上传到 App Store Connect 对应尺寸位置</li>
+  </ol>
+</div>
+
+<div class="screenshots-grid">
+
+  <!-- 截图1：首页 -->
+  <div class="phone-mockup">
+    <div class="phone-frame">
+      <div class="phone-screen">
+        <div class="replace-instruction">
+          <span class="icon">📱</span>
+          <strong>截图1：首页</strong>
+          <span>替换为真实首页截图</span>
+        </div>
+      </div>
+    </div>
+    <div class="phone-label">
+      <strong>6.7" / 6.5" / 5.5"</strong>
+      1290×2796 / 1284×2778 / 1242×2208
+    </div>
+  </div>
+
+  <!-- 截图2：扫描页 -->
+  <div class="phone-mockup">
+    <div class="phone-frame">
+      <div class="phone-screen">
+        <div class="replace-instruction">
+          <span class="icon">📷</span>
+          <strong>截图2：扫描页</strong>
+          <span>替换为扫描相机界面截图</span>
+        </div>
+      </div>
+    </div>
+    <div class="phone-label">
+      <strong>6.7" / 6.5" / 5.5"</strong>
+      1290×2796 / 1284×2778 / 1242×2208
+    </div>
+  </div>
+
+  <!-- 截图3：结果页 -->
+  <div class="phone-mockup">
+    <div class="phone-frame">
+      <div class="phone-screen">
+        <div class="replace-instruction">
+          <span class="icon">🚗</span>
+          <strong>截图3：结果页</strong>
+          <span>替换为车辆信息结果截图</span>
+        </div>
+      </div>
+    </div>
+    <div class="phone-label">
+      <strong>6.7" / 6.5" / 5.5"</strong>
+      1290×2796 / 1284×2778 / 1242×2208
+    </div>
+  </div>
+
+  <!-- 截图4：VIP页 -->
+  <div class="phone-mockup">
+    <div class="phone-frame">
+      <div class="phone-screen">
+        <div class="replace-instruction">
+          <span class="icon">⭐</span>
+          <strong>截图4：VIP页</strong>
+          <span>替换为订阅会员页截图</span>
+        </div>
+      </div>
+    </div>
+    <div class="phone-label">
+      <strong>6.7" / 6.5" / 5.5"</strong>
+      1290×2796 / 1284×2778 / 1242×2208
+    </div>
+  </div>
+
+  <!-- 截图5：历史记录 -->
+  <div class="phone-mockup">
+    <div class="phone-frame">
+      <div class="phone-screen">
+        <div class="replace-instruction">
+          <span class="icon">📋</span>
+          <strong>截图5：历史记录</strong>
+          <span>替换为查询历史截图</span>
+        </div>
+      </div>
+    </div>
+    <div class="phone-label">
+      <strong>6.7" / 6.5" / 5.5"</strong>
+      1290×2796 / 1284×2778 / 1242×2208
+    </div>
+  </div>
+
+</div>
+
+<div class="size-legend">
+  <div class="size-card">
+    <h3>📱 6.7 英寸（iPhone 14 Pro Max）</h3>
+    <p>尺寸：<code>1290 × 2796 px</code><br>上传到 App Store Connect 对应位置</p>
+  </div>
+  <div class="size-card">
+    <h3>📱 6.5 英寸（iPhone 11 Pro Max / 14 Plus）</h3>
+    <p>尺寸：<code>1284 × 2778 px</code><br>上传到 App Store Connect 对应位置</p>
+  </div>
+  <div class="size-card">
+    <h3>📱 5.5 英寸（iPhone 8 Plus）</h3>
+    <p>尺寸：<code>1242 × 2208 px</code><br>上传到 App Store Connect 对应位置</p>
+  </div>
+  <div class="size-card">
+    <h3>🛠️ 快速工具推荐</h3>
+    <p>
+      • <strong>AppLaunchpad</strong>（applaunchpad.io）— 直接上传截图自动套模板<br>
+      • <strong>Figma</strong> — 免费，设计师首选<br>
+      • <strong>Canva</strong> — 模板丰富<br>
+      • <strong>Screenshot Designer</strong>（Mac App Store）— Mac 原生工具
+    </p>
+  </div>
+</div>
+
+</body>
+</html>

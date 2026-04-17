@@ -1,0 +1,571 @@
+#import "VDPhotoViewController.h"
+#import "VDDesignTokens.h"
+#import "VDVINDecoder.h"
+#import "VDHistoryManager.h"
+#import "VDVINResultViewController.h"
+#import <PhotosUI/PhotosUI.h>
+#import <Vision/Vision.h>
+#import "VINOCRUtil.h"
+
+#pragma mark - 绿色裁剪框视图（支持四角拖拽+整体移动）
+
+@interface VDCropOverlayView : UIView
+@property (nonatomic, assign) CGRect cropRect;          // 相对于自身 bounds 的归一化坐标 (0~1)
+@property (nonatomic, strong) UIColor *cropBorderColor;
+@property (nonatomic, assign) CGFloat cornerHandleSize;
+@property (nonatomic, assign) CGFloat borderWidth;
+@end
+
+@implementation VDCropOverlayView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (self = [super initWithFrame:frame]) {
+        self.backgroundColor = [UIColor clearColor];
+        _cropBorderColor = [UIColor colorWithRed:0.15 green:0.82 blue:0.28 alpha:1];  // 鲜绿
+        _cornerHandleSize = 22;
+        _borderWidth = 2.5;
+        // 默认裁剪区域：底部中间（VIN铭牌常见位置）
+        _cropRect = CGRectMake(0.05, 0.50, 0.90, 0.42);
+        self.userInteractionEnabled = YES;
+    }
+    return self;
+}
+
+- (void)drawRect:(CGRect)rect {
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    
+    // 归一化 → 像素坐标
+    CGRect r = CGRectMake(
+        self.cropRect.origin.x * rect.size.width,
+        self.cropRect.origin.y * rect.size.height,
+        self.cropRect.size.width * rect.size.width,
+        self.cropRect.size.height * rect.size.height
+    );
+    
+    // 1. 外部半透明暗色遮罩
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0 alpha:0.55].CGColor);
+    CGContextFillRect(ctx, rect);
+    CGContextSetBlendMode(ctx, kCGBlendModeClear);
+    CGContextFillRect(ctx, CGRectInset(r, -0.5, -0.5));
+    CGContextSetBlendMode(ctx, kCGBlendModeNormal);
+    
+    // 2. 绿色边框 + 圆角效果（用stroke模拟圆角）
+    CGContextSetStrokeColorWithColor(ctx, self.cropBorderColor.CGColor);
+    CGContextSetLineWidth(ctx, self.borderWidth);
+    CGContextStrokeRect(ctx, CGRectInset(r, -1, -1));
+    
+    // 内层细线
+    [[UIColor whiteColor] setStroke];
+    CGContextSetLineWidth(ctx, 0.5);
+    CGContextStrokeRect(ctx, CGRectInset(r, 3, 3));
+    
+    // 3. 三分线网格（淡绿色）
+    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:0.15 green:0.82 blue:0.28 alpha:0.25].CGColor);
+    CGContextSetLineWidth(ctx, 0.5);
+    CGFloat tw = r.size.width / 3, th = r.size.height / 3;
+    for (int i = 1; i <= 2; i++) {
+        CGContextMoveToPoint(ctx, r.origin.x + tw*i, r.origin.y);
+        CGContextAddLineToPoint(ctx, r.origin.x + tw*i, r.origin.y + r.size.height);
+        CGContextMoveToPoint(ctx, r.origin.x, r.origin.y + th*i);
+        CGContextAddLineToPoint(ctx, r.origin.x + r.size.width, r.origin.y + th*i);
+    }
+    CGContextStrokePath(ctx);
+    
+    // 4. 四角把手：白底 + 绿边圆形
+    CGPoint cs[4] = {
+        {r.origin.x, r.origin.y},
+        {r.origin.x + r.size.width, r.origin.y},
+        {r.origin.x, r.origin.y + r.size.height},
+        {r.origin.x + r.size.width, r.origin.y + r.size.height}
+    };
+    for (int i = 0; i < 4; i++) {
+        CGRect hr = CGRectMake(cs[i].x - _cornerHandleSize/2, cs[i].y - _cornerHandleSize/2,
+                              _cornerHandleSize, _cornerHandleSize);
+        CGContextAddEllipseInRect(ctx, hr);
+        CGContextSetFillColorWithColor(ctx, [UIColor whiteColor].CGColor);
+        CGContextFillPath(ctx);
+        CGContextAddEllipseInRect(ctx, CGRectInset(hr, 1.5, 1.5));
+        CGContextSetStrokeColorWithColor(ctx, self.cropBorderColor.CGColor);
+        CGContextSetLineWidth(ctx, 2);
+        CGContextStrokePath(ctx);
+    }
+}
+
+/// 判断触摸点命中了哪个区域
+- (NSInteger)hitTestForPoint:(CGPoint)p {
+    CGRect r = CGRectMake(
+        self.cropRect.origin.x * self.bounds.size.width,
+        self.cropRect.origin.y * self.bounds.size.height,
+        self.cropRect.size.width * self.bounds.size.width,
+        self.cropRect.size.height * self.bounds.size.height
+    );
+    CGFloat hit = MAX(self.cornerHandleSize, 30);
+    
+    CGPoint cs[4] = {
+        {r.origin.x, r.origin.y}, {r.origin.x+r.size.width, r.origin.y},
+        {r.origin.x, r.origin.y+r.size.height}, {r.origin.x+r.size.width, r.origin.y+r.size.height}
+    };
+    for (int i = 0; i < 4; i++) {
+        if (fabs(p.x-cs[i].x)<=hit && fabs(p.y-cs[i].y)<=hit) return i+1;
+    }
+    if (CGRectContainsPoint(r, p)) return 5; // center
+    return 0; // none
+}
+
+- (void)updateWithDelta:(CGPoint)delta handleType:(NSInteger)ht {
+    CGFloat ndx = delta.x / self.bounds.size.width;
+    CGFloat ndy = delta.y / self.bounds.size.height;
+    CGFloat minW = 0.12, minH = 0.08;
+    CGRect cr = self.cropRect;
+    
+    switch (ht) {
+        case 1: cr.origin.x+=ndx; cr.origin.y+=ndy; cr.size.width-=ndx; cr.size.height-=ndy; break;
+        case 2: cr.size.width+=ndx; cr.origin.y+=ndy; cr.size.height-=ndy; break;
+        case 3: cr.origin.x+=ndx; cr.size.width-=ndx; cr.size.height+=ndy; break;
+        case 4: cr.size.width+=ndx; cr.size.height+=ndy; break;
+        case 5: cr.origin.x+=ndx; cr.origin.y+=ndy; break;
+        default: break;
+    }
+    // clamp
+    if (cr.origin.x < 0) { cr.size.width += cr.origin.x; cr.origin.x = 0; }
+    if (cr.origin.y < 0) { cr.size.height += cr.origin.y; cr.origin.y = 0; }
+    if (cr.origin.x + cr.size.width > 1) cr.size.width = 1 - cr.origin.x;
+    if (cr.origin.y + cr.size.height > 1) cr.size.height = 1 - cr.origin.y;
+    if (cr.size.width < minW) cr.size.width = minW;
+    if (cr.size.height < minH) cr.size.height = minH;
+    
+    self.cropRect = cr;
+    [self setNeedsDisplay];
+}
+
+@end
+
+
+#pragma mark - 图片识别主控制器
+
+@interface VDPhotoViewController () <PHPickerViewControllerDelegate, UIScrollViewDelegate>
+
+@property (nonatomic, strong) UIView *topBar;
+@property (nonatomic, strong) UIView *imageContainer;      // 图片容器（独立于ScrollView）
+@property (nonatomic, strong) UIScrollView *imageScrollView;
+@property (nonatomic, strong) UIImageView *previewImageView;
+@property (nonatomic, strong) VDCropOverlayView *cropOverlay;
+@property (nonatomic, strong) UIActivityIndicatorView *loadingIndicator;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UILabel *tipLabel;
+@property (nonatomic, strong) UIButton *retryBtn;
+@property (nonatomic, strong) UIButton *confirmBtn;
+@property (nonatomic, copy) NSString *detectedVIN;
+@property (nonatomic, strong) UIImage *sourceImage;
+
+// 拖拽状态
+@property (nonatomic, assign) NSInteger activeHandleType;
+@property (nonatomic, assign) CGPoint lastTouchPoint;
+
+@end
+
+@implementation VDPhotoViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = VDDesignTokens.background;
+    [self setupUI];
+    [self openPhotoLibrary];
+}
+
+#pragma mark - 相册
+
+- (void)openPhotoLibrary {
+    PHPickerConfiguration *config = [[PHPickerConfiguration alloc] init];
+    config.selectionLimit = 1;
+    config.filter = [PHPickerFilter imagesFilter];
+    PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:config];
+    picker.delegate = self;
+    picker.view.backgroundColor = VDDesignTokens.background;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
+    [picker dismissViewControllerAnimated:YES completion:^{
+        if (results.count == 0) { [self dismissViewControllerAnimated:YES completion:nil]; return; }
+        PHPickerResult *result = results.firstObject;
+        if ([result.itemProvider canLoadObjectOfClass:[UIImage class]]) {
+            [result.itemProvider loadObjectOfClass:[UIImage class] completionHandler:^(id<NSItemProviderReading> object, NSError *error) {
+                if ([object isKindOfClass:[UIImage class]]) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        self.sourceImage = (UIImage *)object;
+                        [self showImageWithCropOverlay:self.sourceImage];
+                    });
+                }
+            }];
+        }
+    }];
+}
+
+- (void)showImageWithCropOverlay:(UIImage *)image {
+    self.previewImageView.hidden = NO;
+    self.previewImageView.image = image;
+    self.cropOverlay.hidden = NO;
+    self.loadingIndicator.hidden = YES;
+    self.statusLabel.text = @"拖动绿色边框调整要识别的区域";
+    self.tipLabel.hidden = NO;
+    self.confirmBtn.hidden = NO;
+    self.retryBtn.hidden = NO;
+    
+    // 重置裁剪框到默认位置
+    self.cropOverlay.cropRect = CGRectMake(0.05, 0.50, 0.90, 0.42);
+    [self.cropOverlay setNeedsDisplay];
+    
+    // 计算合适的缩放比例使图片尽量大
+    [self layoutIfNeeded];
+    [self fitImageToContainer:image];
+    
+    NSLog(@"📷 图片已加载，显示裁剪框");
+}
+
+/// 让图片适配容器大小并居中
+- (void)fitImageToContainer:(UIImage *)image {
+    if (!image || CGSizeEqualToSize(image.size, CGSizeZero)) return;
+    
+    CGFloat containerW = self.imageContainer.bounds.size.width;
+    CGFloat containerH = self.imageContainer.bounds.size.height;
+    if (containerW <= 0 || containerH <= 0) return;
+    
+    CGFloat scaleW = containerW / image.size.width;
+    CGFloat scaleH = containerH / image.size.height;
+    CGFloat scale = MIN(scaleW, scaleH);
+    
+    self.imageScrollView.zoomScale = 1.0;
+    self.imageScrollView.minimumZoomScale = scale * 0.5;
+    self.imageScrollView.maximumZoomScale = 4.0;
+    
+    // 如果原图比容器大，缩小以适应
+    if (scale < 1.0) {
+        self.imageScrollView.zoomScale = scale;
+    }
+}
+
+#pragma mark - OCR识别
+
+- (void)performRecognition {
+    if (!self.sourceImage) return;
+    
+    self.loadingIndicator.hidden = NO;
+    [self.loadingIndicator startAnimating];
+    self.statusLabel.text = @"正在识别...";
+    self.statusLabel.textColor = VDDesignTokens.textDim;
+    self.confirmBtn.enabled = NO;
+    self.confirmBtn.alpha = 0.6;
+    
+    UIImage *croppedImage = [self croppedImageFromSource:self.sourceImage];
+    
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __weak typeof(self) weakSelf = self;
+        [VINOCRUtil recognizeVINFromImage:croppedImage completion:^(NSString *vin, BOOL isValid) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                [s.loadingIndicator stopAnimating];
+                s.confirmBtn.enabled = YES;
+                s.confirmBtn.alpha = 1;
+                
+                if (isValid && vin.length >= 10) {
+                    s.detectedVIN = vin;
+                    s.statusLabel.text = [NSString stringWithFormat:@"✅ 识别成功：%@", vin];
+                    s.statusLabel.textColor = [UIColor colorWithRed:0 green:0.78 blue:0.20 alpha:1];
+                    [s confirmTapped]; // 自动跳转结果页
+                    NSLog(@"✅ VIN：%@", vin);
+                } else {
+                    s.statusLabel.text = @"未识别到VIN，请调整框选区域后重试";
+                    s.statusLabel.textColor = [UIColor colorWithRed:1 green:0.33 blue:0.33 alpha:1];
+                    NSLog(@"❌ 未识别到有效VIN");
+                }
+            });
+        });
+    });
+}
+
+- (UIImage *)croppedImageFromSource:(UIImage *)image {
+    CGRect crop = self.cropOverlay.cropRect;
+    CGFloat w = CGImageGetWidth(image.CGImage);
+    CGFloat h = CGImageGetHeight(image.CGImage);
+    
+    CGRect pixelRect = CGRectMake(crop.origin.x * w, crop.origin.y * h, crop.size.width * w, crop.size.height * h);
+    CGImageRef cgImage = CGImageCreateWithImageInRect(image.CGImage, pixelRect);
+    if (!cgImage) return image;
+    
+    UIImage *result = [UIImage imageWithCGImage:cgImage scale:image.scale orientation:image.imageOrientation];
+    CFRelease(cgImage);
+    return result;
+}
+
+#pragma mark - UI布局
+
+- (void)setupUI {
+    // ===== 顶部栏 =====
+    self.topBar = [[UIView alloc] init];
+    self.topBar.backgroundColor = VDDesignTokens.cardBackground;
+    self.topBar.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.topBar];
+    
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [closeBtn setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
+    closeBtn.tintColor = VDDesignTokens.accentCyan;
+    closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [closeBtn addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.topBar addSubview:closeBtn];
+    
+    UILabel *titleLabel = [[UILabel alloc] init];
+    titleLabel.text = @"图片识别";
+    titleLabel.font = VDDesignTokens.fontHeadline;
+    titleLabel.textColor = VDDesignTokens.textPrimary;
+    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.topBar addSubview:titleLabel];
+    
+    // ===== 图片容器（固定区域，内部放scrollView）=====
+    self.imageContainer = [[UIView alloc] init];
+    self.imageContainer.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1];
+    self.imageContainer.layer.cornerRadius = 12;
+    self.imageContainer.clipsToBounds = YES;
+    self.imageContainer.layer.borderWidth = 0.5;
+    self.imageContainer.layer.borderColor = VDDesignTokens.border.CGColor;
+    self.imageContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.imageContainer];
+    
+    // ===== ScrollView（支持缩放查看细节）=====
+    self.imageScrollView = [[UIScrollView alloc] init];
+    self.imageScrollView.showsHorizontalScrollIndicator = NO;
+    self.imageScrollView.showsVerticalScrollIndicator = NO;
+    self.imageScrollView.bouncesZoom = YES;
+    self.imageScrollView.decelerationRate = UIScrollViewDecelerationRateFast;
+    self.imageScrollView.delegate = self;
+    self.imageScrollView.minimumZoomScale = 0.5;
+    self.imageScrollView.maximumZoomScale = 4.0;
+    self.imageScrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.imageContainer addSubview:self.imageScrollView];
+    
+    // ===== 图片视图 =====
+    self.previewImageView = [[UIImageView alloc] init];
+    self.previewImageView.contentMode = UIViewContentModeScaleAspectFit;
+    self.previewImageView.clipsToBounds = YES;
+    self.previewImageView.hidden = YES;
+    self.previewImageView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.imageScrollView addSubview:self.previewImageView];
+    
+    // ===== 裁剪框覆盖层（放在imageContainer上，与scrollView平级！）=====
+    self.cropOverlay = [[VDCropOverlayView alloc] init];
+    self.cropOverlay.hidden = YES;
+    self.cropOverlay.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.imageContainer addSubview:self.cropOverlay];  // 关键：放在container上而不是scrollView上
+    
+    // ===== 加载指示器 =====
+    self.loadingIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+    self.loadingIndicator.color = VDDesignTokens.accentCyan;
+    self.loadingIndicator.hidesWhenStopped = YES;
+    self.loadingIndicator.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.loadingIndicator];
+    
+    // ===== 状态标签 =====
+    self.statusLabel = [[UILabel alloc] init];
+    self.statusLabel.text = @"请从相册选择包含VIN码的图片";
+    self.statusLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    self.statusLabel.textColor = VDDesignTokens.textDim;
+    self.statusLabel.textAlignment = NSTextAlignmentCenter;
+    self.statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.statusLabel];
+    
+    // ===== 提示文字 =====
+    self.tipLabel = [[UILabel alloc] init];
+    self.tipLabel.text = @"拖动绿框角落或整体移动 · 双指缩放图片";
+    self.tipLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+    self.tipLabel.textColor = [UIColor colorWithWhite:0.45 alpha:1];
+    self.tipLabel.textAlignment = NSTextAlignmentCenter;
+    self.tipLabel.hidden = YES;
+    self.tipLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.tipLabel];
+    
+    // ===== 按钮 =====
+    self.retryBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.retryBtn setTitle:@"重新选择" forState:UIControlStateNormal];
+    [self.retryBtn setTitleColor:VDDesignTokens.accentCyan forState:UIControlStateNormal];
+    self.retryBtn.backgroundColor = VDDesignTokens.cardBackground;
+    self.retryBtn.layer.cornerRadius = 12;
+    self.retryBtn.layer.borderWidth = 1;
+    self.retryBtn.layer.borderColor = VDDesignTokens.border.CGColor;
+    self.retryBtn.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+    self.retryBtn.hidden = YES;
+    self.retryBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.retryBtn addTarget:self action:@selector(retryTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.retryBtn];
+    
+    self.confirmBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.confirmBtn setTitle:@"开始识别" forState:UIControlStateNormal];
+    [self.confirmBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.confirmBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.80 blue:0.28 alpha:1];
+    self.confirmBtn.layer.cornerRadius = 12;
+    self.confirmBtn.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    self.confirmBtn.hidden = YES;
+    self.confirmBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.confirmBtn addTarget:self action:@selector(confirmTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.confirmBtn];
+    
+    // ===== 约束布局 =====
+    CGFloat p = VDDesignTokens.paddingL;
+    
+    [NSLayoutConstraint activateConstraints:@[
+        // 顶部栏
+        [self.topBar.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [self.topBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.topBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.topBar.heightAnchor constraintEqualToConstant:50],
+        
+        [closeBtn.leadingAnchor constraintEqualToAnchor:self.topBar.leadingAnchor constant:p],
+        [closeBtn.centerYAnchor constraintEqualToAnchor:self.topBar.centerYAnchor],
+        [closeBtn.widthAnchor constraintEqualToConstant:44],
+        [closeBtn.heightAnchor constraintEqualToConstant:44],
+        
+        [titleLabel.centerXAnchor constraintEqualToAnchor:self.topBar.centerXAnchor],
+        [titleLabel.centerYAnchor constraintEqualToAnchor:self.topBar.centerYAnchor],
+        
+        // 图片容器（占满中间大部分空间）
+        [self.imageContainer.topAnchor constraintEqualToAnchor:self.topBar.bottomAnchor constant:p],
+        [self.imageContainer.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:p],
+        [self.imageContainer.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-p],
+        // 底部对齐到按钮上方
+        [self.imageContainer.bottomAnchor constraintEqualToAnchor:self.retryBtn.topAnchor constant:-p],
+        
+        // ScrollView 填充 Container
+        [self.imageScrollView.leadingAnchor constraintEqualToAnchor:self.imageContainer.leadingAnchor],
+        [self.imageScrollView.trailingAnchor constraintEqualToAnchor:self.imageContainer.trailingAnchor],
+        [self.imageScrollView.topAnchor constraintEqualToAnchor:self.imageContainer.topAnchor],
+        [self.imageScrollView.bottomAnchor constraintEqualToAnchor:self.imageContainer.bottomAnchor],
+        
+        // 图片视图填充 ScrollView
+        [self.previewImageView.leadingAnchor constraintEqualToAnchor:self.imageScrollView.leadingAnchor],
+        [self.previewImageView.trailingAnchor constraintEqualToAnchor:self.imageScrollView.trailingAnchor],
+        [self.previewImageView.topAnchor constraintEqualToAnchor:self.imageScrollView.topAnchor],
+        [self.previewImageView.bottomAnchor constraintEqualToAnchor:self.imageScrollView.bottomAnchor],
+        // 宽高约束用于缩放计算
+        [self.previewImageView.widthAnchor constraintEqualToAnchor:self.imageScrollView.widthAnchor],
+        [self.previewImageView.heightAnchor constraintEqualToAnchor:self.imageScrollView.heightAnchor],
+        
+        // 裁剪框覆盖整个 Container（与scrollView同尺寸）
+        [self.cropOverlay.leadingAnchor constraintEqualToAnchor:self.imageContainer.leadingAnchor],
+        [self.cropOverlay.trailingAnchor constraintEqualToAnchor:self.imageContainer.trailingAnchor],
+        [self.cropOverlay.topAnchor constraintEqualToAnchor:self.imageContainer.topAnchor],
+        [self.cropOverlay.bottomAnchor constraintEqualToAnchor:self.imageContainer.bottomAnchor],
+        
+        // 加载指示器
+        [self.loadingIndicator.centerXAnchor constraintEqualToAnchor:self.imageContainer.centerXAnchor],
+        [self.loadingIndicator.centerYAnchor constraintEqualToAnchor:self.imageContainer.centerYAnchor],
+        
+        // 状态标签（在容器下方）
+        [self.statusLabel.topAnchor constraintEqualToAnchor:self.imageContainer.bottomAnchor constant:p*0.7],
+        [self.statusLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:p],
+        [self.statusLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-p],
+        
+        // 提示文字
+        [self.tipLabel.topAnchor constraintEqualToAnchor:self.statusLabel.bottomAnchor constant:4],
+        [self.tipLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:p],
+        [self.tipLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-p],
+        
+        // 底部按钮
+        [self.retryBtn.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-p],
+        [self.retryBtn.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:p],
+        [self.retryBtn.trailingAnchor constraintEqualToAnchor:self.view.centerXAnchor constant:-8],
+        [self.retryBtn.heightAnchor constraintEqualToConstant:52],
+        
+        [self.confirmBtn.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-p],
+        [self.confirmBtn.leadingAnchor constraintEqualToAnchor:self.view.centerXAnchor constant:8],
+        [self.confirmBtn.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-p],
+        [self.confirmBtn.heightAnchor constraintEqualToConstant:52],
+    ]];
+}
+
+#pragma mark - UIScrollViewDelegate 缩放
+
+- (UIView *)viewForZoomingInScrollView:(UIScrollView *)scrollView {
+    return self.previewImageView;
+}
+
+- (void)scrollViewDidZoom:(UIScrollView *)scrollView {
+    // 裁剪框使用归一化坐标，不受缩放影响，无需特殊处理
+}
+
+#pragma mark - 触摸事件处理（裁剪框拖拽）
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UITouch *touch = touches.anyObject;
+    CGPoint p = [touch locationInView:self.cropOverlay];
+    NSInteger ht = [self.cropOverlay hitTestForPoint:p];
+    if (ht != 0) {
+        self.activeHandleType = ht;
+        self.lastTouchPoint = p;
+        NSLog(@"🎯 触摸命中类型=%ld", (long)ht);
+    } else {
+        self.activeHandleType = 0;
+    }
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.activeHandleType == 0) return;
+    
+    UITouch *touch = touches.anyObject;
+    CGPoint current = [touch locationInView:self.cropOverlay];
+    CGPoint delta = CGPointMake(current.x - self.lastTouchPoint.x, current.y - self.lastTouchPoint.y);
+    
+    [self.cropOverlay updateWithDelta:delta handleType:self.activeHandleType];
+    self.lastTouchPoint = current;
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    self.activeHandleType = 0;
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    self.activeHandleType = 0;
+}
+
+#pragma mark - 按钮操作
+
+- (void)closeTapped {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)retryTapped {
+    UIView *old = [self.view viewWithTag:999];
+    [old removeFromSuperview];
+    
+    self.detectedVIN = nil;
+    self.confirmBtn.hidden = YES;
+    self.retryBtn.hidden = YES;
+    self.cropOverlay.hidden = YES;
+    self.previewImageView.image = nil;
+    self.previewImageView.hidden = YES;
+    self.sourceImage = nil;
+    self.statusLabel.text = @"请从相册选择包含VIN码的图片";
+    self.statusLabel.textColor = VDDesignTokens.textDim;
+    self.tipLabel.hidden = YES;
+    [self openPhotoLibrary];
+}
+
+- (void)confirmTapped {
+    if (!self.detectedVIN) {
+        [self performRecognition];
+        return;
+    }
+    
+    __block VDVINResult *result = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        result = [VDVINDecoder decodeEnhanced:self.detectedVIN];
+        dispatch_semaphore_signal(sem);
+    });
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    [[VDHistoryManager shared] saveHistory:result source:@"photo"];
+    
+    VDVINResultViewController *resultVC = [[VDVINResultViewController alloc] initWithResult:result];
+    resultVC.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:resultVC animated:YES completion:nil];
+}
+
+@end

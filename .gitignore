@@ -1,0 +1,7 @@
+VINDecode.xcodeproj/
+build/
+build_output/
+*.xcuserstate
+*.xcworkspace/
+*.playground/
+.DS_Store
